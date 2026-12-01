@@ -172,6 +172,8 @@ bad_extension/dist/
 .agents/
 .commandcode/
 .goose/
+.mcp.json
+skills-lock.json
 
 # Simple CI
 .simple-ci/
