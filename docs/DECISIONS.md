@@ -778,3 +778,31 @@ The policy rail runs only a **project-local portable Nightly**. `npm run firefox
 
 **Mitigations**: `npm run firefox:install` reuses the cache on later runs; `.cache/` is gitignored and documented as disposable; `DisableAppUpdate` plus the `policies.json` backup/restore keep the in-place policy safe; the preflight `installType` assertion names the missing install command; the unit test covers resolution order, the stable exclusion, and the in-place decision.
 
+---
+
+## ADR-027: Split the side panel into composables and give each cross-cutting concern one home
+
+**Status**: Accepted
+**Date**: 2026-12-02
+**Deciders**: SOLID/clean-codebase refactor session (LLM-driven, user-approved)
+
+### Context
+
+`entrypoints/sidepanel/App.vue` had grown to 1,135 lines holding seven unrelated state clusters — the picker, the session commands, manual batching, restore, replay, history and copy status — with roughly twenty command wrappers that each repeated `run(...)` → `applyMutation(...)` → `refreshX()`. Alongside it, `utils/bisect/session.ts` wrote the bisect config (`bindTestTab`), and the same three concerns appeared twice across the codebase: `error instanceof Error ? error.message : String(error)` in six modules, `findCandidate(...)?.name ?? id` in twelve places, and a partition/round calculation in `presentation.ts` that mirrored `engine.ts` and `session.ts`. Two of those copies were unreferenced exports. Every copy is a place where the panel and the engine, or two screens, can drift apart while both still typecheck.
+
+### Decision
+
+- **One composable per concern**, under `entrypoints/sidepanel/composables/`: `command-runner` (busy flag, the single alert, the post-refusal re-read), `picker`, `session-commands`, `manual-batching`, `restore`, `replay`, `history`, `copy-status`, `startup-offer`. `App.vue` keeps the shared refs, `load()`, the watchers and the template; it composes rather than implements. Cross-cutting refs that two composables both read and write (the restore outcome) are created in `App.vue` and injected, so no composable owns another's state.
+- **The config layer owns config writes.** `bindTestTab` and `readBoundTestTab` moved from `session.ts` to `config.ts`; the session reads the binding through the config module and never writes one. A session command that mutated preferences would be a second writer of a different storage item, which is exactly the boundary ADR-011 draws around the log.
+- **One home per shared primitive.** `utils/errors.ts` holds `describeError`; `management-port.ts` is the single `compareCandidates` ordering; `presentation.ts` exposes `candidateNameOf`, and `TrialScreen` partitions through `engine.partitionSuspects`; `session.nextRoundOf` is shared with the panel instead of re-derived.
+- **One watcher primitive.** `utils/bisect/watch.ts` holds `createDebouncedSubscription`, which the assisted-rail watcher composes; the snapshot watcher stays separate because it re-derives a report immediately rather than debouncing a burst.
+- **Types follow their owner.** `InconclusiveReason` lives in `engine.ts` and is re-exported by presentation; `UNKNOWN_CAPABILITY` lives in `events.ts` and is used by both the reducer and the panel; `ExtensionKind` gained `unknown` so the browser's free-string `type` is narrowed rather than asserted.
+
+### Consequences
+
+**Good**: Each screen's behavior is now in one file a reader can hold in their head; `App.vue` halved to 583 lines; the event-order matrix the five re-apply commands shared is encoded once in `session.ts` (`applyTargetState` + `recordApplyOutcome`), so a retry, a re-sync, an undo and a resume cannot disagree about what a manual batch or a failed toggle writes; the panel no longer imports the config writer; and the twelve name lookups and six error renderings can only be fixed in one place.
+
+**Bad**: The composition has an explicit dependency order (runner → picker/manual/history/replay → commands → restore), so inserting a composable that must be read by an earlier one requires moving the shared ref into `App.vue`; the injection of `RestoreOutcomeState` through `App.vue` is less direct than importing it; and `session.ts` remains a 1,160-line module by design, because its commands must share one serialized queue.
+
+**Mitigations**: The component tests mount the real `App.vue` through `registerBackgroundHandlers` and the fake management surface, so the composables are exercised through the template rather than in isolation; `npm run typecheck` catches a composable whose returned refs are untyped before any test runs; the panel's public surface (`ProtocolMap`, storage keys, `data-testid` ids) is asserted by the E2E gate, which passed unchanged after the split.
+

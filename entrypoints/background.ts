@@ -1,6 +1,6 @@
 import { createChromePort } from '@/utils/bisect/chrome-port';
-import { deleteLegacyStorageKeys, readBisectConfig, updateBisectConfig } from '@/utils/bisect/config';
-import type { BisectConfig, ManagementPort, RestoreResult, TestTabBinding } from '@/utils/bisect/domain';
+import { bindTestTab, deleteLegacyStorageKeys, readBisectConfig, updateBisectConfig } from '@/utils/bisect/config';
+import type { BisectConfig, ManagementPort, RestoreResult, SessionView, TestTabBinding } from '@/utils/bisect/domain';
 import { readBisectLog, reduceLog } from '@/utils/bisect/events';
 import { createFirefoxPort } from '@/utils/bisect/firefox-port';
 import { replayLog } from '@/utils/bisect/replay';
@@ -9,7 +9,6 @@ import {
   acceptRestore,
   applyTrial,
   assistedSessionIsWaiting,
-  bindTestTab,
   confirmManualState,
   createManualStateWatcher,
   createSnapshotWatcher,
@@ -40,6 +39,7 @@ import {
 } from '@/utils/bisect/session';
 import { raiseStartupSignal } from '@/utils/bisect/startup';
 import { withTestDriverOverlay } from '@/utils/bisect/test-driver';
+import { describeError } from '@/utils/errors';
 import type { AddonManagerResult, SessionMutationResult } from '@/utils/messaging';
 import { messenger } from '@/utils/messaging';
 import { isTestMode, TEST_MODE_ENABLED } from '@/utils/test-mode';
@@ -125,7 +125,7 @@ async function openAddonManager(): Promise<AddonManagerResult> {
     await browser.tabs.create({ url: ADDON_MANAGER_URL });
     return { opened: true };
   } catch (error) {
-    return { opened: false, error: error instanceof Error ? error.message : String(error) };
+    return { opened: false, error: describeError(error) };
   }
 }
 
@@ -197,6 +197,15 @@ export function registerBackgroundHandlers(dependencies: BackgroundDependencies 
   const tracked = <Result>(command: () => Promise<Result>): Promise<Result> =>
     command().finally(() => void manualState.refresh());
 
+  /**
+   * A session mutation always answers with the derived view plus the restore envelope of
+   * the `session-reset` event the command just appended, if any. `submitVerdict`,
+   * `resetSession` and the abort/escalation commands all share that shape, so the read
+   * lives here instead of being repeated beside every handler.
+   */
+  const mutation = (command: () => Promise<SessionView>): Promise<SessionMutationResult> =>
+    tracked(async () => ({ session: await command(), restore: await readRestoreOutcome() }));
+
   messenger.onMessage('getCapabilities', () => port.getCapabilities());
   messenger.onMessage('listCandidates', () => port.listCandidates());
   messenger.onMessage('getConfig', () => readBisectConfig());
@@ -215,11 +224,7 @@ export function registerBackgroundHandlers(dependencies: BackgroundDependencies 
   messenger.onMessage('applyTrial', () => tracked(() => applyTrial(sessionDependencies())));
   messenger.onMessage(
     'submitVerdict',
-    ({ data }): Promise<SessionMutationResult> =>
-      tracked(async () => {
-        const session = await submitVerdict(sessionDependencies(), data);
-        return { session, restore: await readRestoreOutcome() };
-      }),
+    ({ data }): Promise<SessionMutationResult> => mutation(() => submitVerdict(sessionDependencies(), data)),
   );
   messenger.onMessage(
     'retryTrial',
@@ -229,18 +234,14 @@ export function registerBackgroundHandlers(dependencies: BackgroundDependencies 
   messenger.onMessage(
     'resetSession',
     ({ data }): Promise<SessionMutationResult> =>
-      tracked(async () => {
-        const session = await resetSession(sessionDependencies(), data);
-        return { session, restore: data.restore ? await readRestoreOutcome() : null };
-      }),
+      tracked(async () => ({
+        session: await resetSession(sessionDependencies(), data),
+        restore: data.restore ? await readRestoreOutcome() : null,
+      })),
   );
   messenger.onMessage(
     'abortSession',
-    ({ data }): Promise<SessionMutationResult> =>
-      tracked(async () => {
-        const session = await abortSession(sessionDependencies(), data);
-        return { session, restore: await readRestoreOutcome() };
-      }),
+    ({ data }): Promise<SessionMutationResult> => mutation(() => abortSession(sessionDependencies(), data)),
   );
   messenger.onMessage(
     'resyncSession',
@@ -254,26 +255,18 @@ export function registerBackgroundHandlers(dependencies: BackgroundDependencies 
   );
   messenger.onMessage('bindTestTab', async ({ data }): Promise<BisectConfig> => {
     const binding = await resolveTestTab(data?.tabId);
-    return bindTestTab(sessionDependencies(), binding);
+    return bindTestTab(binding.tabId, binding.url);
   });
   messenger.onMessage('reloadTestTab', () => reloadTestTab(sessionDependencies()));
 
   messenger.onMessage('getDrift', () => verifyManualState(sessionDependencies()));
   messenger.onMessage(
     'recordEscalationResult',
-    ({ data }): Promise<SessionMutationResult> =>
-      tracked(async () => {
-        const session = await recordEscalationResult(sessionDependencies(), data);
-        return { session, restore: await readRestoreOutcome() };
-      }),
+    ({ data }): Promise<SessionMutationResult> => mutation(() => recordEscalationResult(sessionDependencies(), data)),
   );
   messenger.onMessage(
     'declineEscalation',
-    (): Promise<SessionMutationResult> =>
-      tracked(async () => ({
-        session: await declineEscalation(sessionDependencies()),
-        restore: await readRestoreOutcome(),
-      })),
+    (): Promise<SessionMutationResult> => mutation(() => declineEscalation(sessionDependencies())),
   );
   messenger.onMessage(
     'restartSession',

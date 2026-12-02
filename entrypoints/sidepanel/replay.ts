@@ -6,7 +6,7 @@ import {
   type HistoryOutcome,
   renderBisectReport,
 } from './history';
-import { findCandidate, formatTestTab, VERDICT_LABELS } from './presentation';
+import { candidateNameOf, formatTestTab, VERDICT_LABELS } from './presentation';
 
 export const REPLAY_DIAGNOSTIC_NOTICE = 'Replay recomputes the result. It does not change installed extensions.';
 
@@ -87,7 +87,7 @@ export function applyReplayEdits(log: BisectLog, edits: ReplayEdits): BisectLog 
 }
 
 function replayOutcomeOf(result: ReplayResult, session: SessionView): HistoryOutcome {
-  const nameOf = (id: string) => findCandidate(session.candidateOrder, id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(session.candidateOrder, id);
   const note = 'Replay is diagnostic: no installed extension was changed.';
 
   if (result.culpritId !== null) {
@@ -127,11 +127,11 @@ function replayEntryOf(
 }
 
 /**
- * Shapes the replay result as the ISS-007 history model, so the report renderer is the
+ * Shapes the replay result as the history model, so the report renderer is the
  * same one the live session uses and the copied text has one format.
  */
 export function buildReplayReportModel(session: SessionView, result: ReplayResult): HistoryModel {
-  const nameOf = (id: string) => findCandidate(session.candidateOrder, id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(session.candidateOrder, id);
   const entries = result.trials.map((trial) =>
     replayEntryOf(trial.round, trial.enabledIds, trial.disabledIds, trial.verdict, nameOf),
   );

@@ -179,27 +179,40 @@ EXAMPLE LAYOUT (4-SPACE INDENTED)
 
 ## Summary
 
-- **Last Updated:** 2026-11-25
+- **Last Updated:** 2026-12-02
 - **Last Full Audit:** 2026-11-23 | **Stacks:** Node/TypeScript | **Audit Checks:** 4 PASS / 3 FAIL / 5 N/A
-- **Open Debt:** 0 total (P0: 0, P1: 0, P2: 0, P3: 0)
-- **Trend:** Improving (Resolved since last audit: 8)
-- **Open by Category:** None
-- **Top 3 to Pay Down First:** None
-
-Audit evidence (2026-11-23): PASS — `biome check` clean, `vue-tsc` clean, unit suite 17/17, zero `TODO`/`FIXME`/`HACK` in code. FAIL — `npm audit --quiet` (16 vulnerabilities, resolved 2026-11-25 by `DEBT-2026-004`), CI-config scan (none exist, resolved 2026-11-25 by `DEBT-2026-003`), `build:firefox` emits a `data_collection_permissions` warning (resolved 2026-11-25 by `DEBT-2026-005`). N/A — `npm outdated`, unused-dependency scan, coverage, secret scan, circular-dependency scan (not run).
+- **Open Debt:** 1 total (P0: 0, P1: 0, P2: 1, P3: 0)
+- **Trend:** Stable (Resolved since last audit: 0)
+- **Open by Category:** architecture: 1
+- **Top 3 to Pay Down First:**
+  1. `DEBT-2026-009` — `session.ts` still concentrates 27 commands and their storage access in one 1,160-line module (`P2`, `M`; the serialized queue is the reason it stays one file, so splitting needs a queue-per-domain design first).
 
 ## Active Debt Ledger
 
-_None._
+| ID | Priority | Status | Category | Subcategory | Item | Location | Effort | Impact | Updated |
+| :- | :- | :- | :- | :- | :- | :- | :- | :- | :- |
+| DEBT-2026-009 | P2 | Analyzed | architecture | monolithic_design | 27 session commands and their storage reads share one 1,160-line module | `utils/bisect/session.ts:1-1309` | M | MEDIUM | 2026-12-02 |
 
 ## Debt Details
 
-_None._
+### DEBT-2026-009: 27 session commands and their storage reads share one module
+
+- **Category / Subcategory:** architecture / monolithic_design
+- **Status / Priority:** Analyzed / P2 (Impact: MEDIUM, Effort: M)
+- **Location:** `utils/bisect/session.ts:1-1309`
+- **Dates:** Created 2026-12-02 | Updated 2026-12-02
+- **Evidence:** The module exports 27 command functions plus five watcher/lifecycle helpers and imports `./config`, `./events`, `./manual-state`, `./snapshot`, `./startup`, `./watch` and the engine. It is deliberately one module because every command must serialize on the module-level `queue` (ADR-011, ARCH §9.2); splitting by feature would put that queue behind an import or duplicate it.
+- **Impact Rationale:** A reader must hold ~1,300 lines to change one command, and a new command has no obvious home; the file is the single largest maintenance surface in the codebase.
+- **Remediation Target:** Extract a `SessionQueue` collaborator that owns `serialize`, and move the pure command-request boundary (argument validation, dependency resolution) into small per-command modules that receive the queue and the log port. Verify with the existing 39-file unit suite and `npm run test:e2e`.
+- **Dependencies / Ref:** ADR-011, ADR-027, ARCH §7, §9.2
 
 ## Resolved & Retired Log
 
 | ID | Category | Item | Final Status | Resolution & Verification Evidence | Closed |
 | :- | :- | :- | :- | :- | :- |
+| DEBT-2026-012 | code | Side-panel god component: 1,135-line `App.vue` mixing picker, session, restore, replay, history, copy and manual-drift state | Done | Split into `entrypoints/sidepanel/composables/{command-runner,picker,session-commands,manual-batching,restore,replay,history,copy-status,startup-offer}.ts` composed from `App.vue` (ADR-027); `App.vue` is 583 lines, `npm run lint`/`typecheck` clean, unit suite 748/748, and `npm run test:e2e` exits 0 across 11 browser/scenario runs | 2026-12-02 |
+| DEBT-2026-011 | code | Five session commands re-implemented the same apply→manual/applied/aborted matrix | Done | `applyTargetState` + `recordApplyOutcome` in `utils/bisect/session.ts` encode the matrix once; the exact event order each command records is unchanged (the existing undo/drift/toggle-failure/assisted-session tests pass with no test edits) | 2026-12-02 |
+| DEBT-2026-010 | code | Cross-cutting helpers duplicated: six `error instanceof Error …` copies, twelve `findCandidate(...)?.name ?? id` lookups, a second partition/round calculation and a second candidate ordering | Done | `utils/errors.ts` holds `describeError`; `presentation.candidateNameOf` is the single name lookup; `TrialScreen` partitions through `engine.partitionSuspects` and `session.nextRoundOf`; `compareCandidates` is the single ordering; two unreferenced exports (`nextTrialNumber`, `isSnapshotWarningOnly`) and the session `partitionSuspects` re-export are deleted | 2026-12-02 |
 | DEBT-2026-008 | documentation | 75 emitted `data-testid`s absent from ARCH's selector contract | Done | Added the paused/drift, toggle-failure/escalation/manual-recovery, assisted baseline/trial/restore and startup groups to the §6.3 selector table, plus the remaining unlisted `restored-*`, `trial-undo-*`, `ineligible-*`, `picker-mode-note` and `restore-*` selectors. A fresh `data-testid` scan over `entrypoints/` and `utils/` reports only the two template literals that map to documented patterns (`drift-category-<…>`, `replay-correct-N`), i.e. zero unlisted ids. | 2026-11-25 |
 | DEBT-2026-007 | code | Two hand-rolled `startSessionAndBind` copies in the E2E scenarios | Done | Extracted `startSessionAndBind(surface, testPage, { baselineScreen })` beside `waitForScreen` and called it from `partition-loop`, `assisted-trials`, `drift`, `toggle-failure`, `mid-session-changes` and `startup-convergence`; both local copies are gone. `npm run test:e2e` exits 0 on 7 Chrome and 4 Firefox scenarios with zero `pageErrors`/`backgroundErrors`; `npm run test:unit` stays at 728 passing. | 2026-11-25 |
 | DEBT-2026-005 | infrastructure | Firefox build warns about missing `data_collection_permissions` | Done | The Firefox manifest branch now declares `browser_specific_settings.gecko.data_collection_permissions = { required: ["none"] }`. `npm run build:firefox` emits no `data_collection_permissions` warning and `.output/firefox-mv2/manifest.json` carries the key. | 2026-11-25 |

@@ -53,16 +53,8 @@ export function normalizeManualState(value: unknown): ManualStateReport | null {
   };
 }
 
-export async function readManualState(): Promise<ManualStateReport | null> {
-  return normalizeManualState(await manualStateItem.getValue());
-}
-
 export async function writeManualState(report: ManualStateReport): Promise<void> {
   await manualStateItem.setValue(report);
-}
-
-export async function clearManualState(): Promise<void> {
-  await manualStateItem.setValue(null);
 }
 
 /**

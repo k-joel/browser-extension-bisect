@@ -188,6 +188,7 @@ EXAMPLE LAYOUT (4-SPACE INDENTED)
 
 ### Changed
 
+- The side panel's placeholder note no longer tells the user that a shipped feature is still coming: the progress screen now says the trial is being applied and Restore is available at any time.
 - `npm run agent:verify:real` no longer looks for a Nightly in the shared `~/.cache/puppeteer`: the Firefox policy rail resolves only the project-local portable build and fails with an actionable message when `npm run firefox:install` has not run ([ADR-026](DECISIONS.md)).
 - The extension requests only `storage` and `management`, plus Chrome's `sidePanel`; the `tabs` permission and the `<all_urls>` host permission are gone, so the add-on cannot see page content, URLs, or tab titles ([ADR-012](DECISIONS.md)).
 - Chrome's toolbar action now opens the side panel (`sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`), which the retired popup used to occupy ([ADR-009](DECISIONS.md)).

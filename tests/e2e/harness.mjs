@@ -1023,7 +1023,7 @@ export async function readPageReloadMarker(page) {
 
 /**
  * Drops the persisted bisect state so the next panel load renders the candidate
- * picker with no session. Starting another session in-app is ISS-004+ scope, so
+ * picker with no session. Starting another session in-app is out of this scenario's scope, so
  * the harness owns the reset when one launch must cover more than one flow.
  *
  * The startup signal goes with the log: it names a session that no longer exists, and a

@@ -1,3 +1,4 @@
+import { describeError } from '../errors';
 import type {
   CandidateExtension,
   CandidateLists,
@@ -15,6 +16,8 @@ import type {
   ToggleErrorCode,
   ToggleResult,
 } from './domain';
+
+export { describeError };
 
 export interface ManagementExtensionInfo {
   id: string;
@@ -51,6 +54,25 @@ export interface CandidateFilterOptions {
   selfId: string;
 }
 
+const EXTENSION_KINDS: readonly ExtensionKind[] = [
+  'extension',
+  'theme',
+  'hosted_app',
+  'packaged_app',
+  'legacy_packaged_app',
+  'login_screen_extension',
+];
+
+/**
+ * The browser reports `type` as a free string, so it is narrowed here instead of asserted.
+ * A value outside the modelled kinds becomes `unknown`, which is descriptive only: the
+ * eligibility filter compares the raw value against `'extension'`, so an unrecognised kind
+ * is never treated as an eligible candidate.
+ */
+export function toExtensionKind(type: unknown): ExtensionKind {
+  return EXTENSION_KINDS.find((kind) => kind === type) ?? 'unknown';
+}
+
 function toCandidate(info: ManagementExtensionInfo): CandidateExtension {
   return {
     id: info.id,
@@ -60,7 +82,7 @@ function toCandidate(info: ManagementExtensionInfo): CandidateExtension {
     enabledAtStart: info.enabled,
     mayDisable: info.mayDisable,
     installType: info.installType,
-    type: info.type as ExtensionKind,
+    type: toExtensionKind(info.type),
     icons: info.icons ?? [],
   };
 }
@@ -95,7 +117,7 @@ export function partitionCandidates(infos: ManagementExtensionInfo[], options: C
         id: info.id,
         name: info.name,
         version: info.version,
-        type: info.type as ExtensionKind,
+        type: toExtensionKind(info.type),
         reason,
       });
     }
@@ -151,10 +173,6 @@ export function subscribeToManagementEvents(
     management.onInstalled.removeListener(onInstalled);
     management.onUninstalled.removeListener(onUninstalled);
   };
-}
-
-export function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 interface ToggleErrorPattern {

@@ -19,6 +19,11 @@ import type {
   ToggleErrorCode,
   Verdict,
 } from '@/utils/bisect/domain';
+import type { InconclusiveReason } from '@/utils/bisect/engine';
+import { compareCandidates as compareByNameThenId } from '@/utils/bisect/management-port';
+
+export type { InconclusiveReason };
+export { compareByNameThenId };
 
 const REASON_LABELS: Record<IneligibleReason, string> = {
   'theme-or-app': 'Theme or app',
@@ -119,12 +124,6 @@ export function formatSideSurface(capability: CapabilityReport): string {
   return capability.sideSurface === 'sidebar' ? 'Sidebar' : 'Side panel';
 }
 
-export function compareByNameThenId(left: { name: string; id: string }, right: { name: string; id: string }): number {
-  const byName = left.name.localeCompare(right.name, 'en', { sensitivity: 'variant' });
-  if (byName !== 0) return byName;
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-}
-
 export function buildPickerRows(eligible: CandidateExtension[], excludedIds: readonly string[]): PickerRow[] {
   return eligible
     .map((candidate) => ({
@@ -194,22 +193,6 @@ export function isTrialQuestion(view: SessionView): boolean {
   return view.status === 'awaiting-verdict' && trial !== null && trial.round > 0 && trial.verdict === null;
 }
 
-export function nextTrialNumber(view: SessionView): number {
-  const rounds = view.trials.map((trial) => trial.round);
-  return rounds.length === 0 ? 1 : Math.max(...rounds) + 1;
-}
-
-export interface PartitionPreview {
-  enabled: string[];
-  disabled: string[];
-}
-
-export function partitionPreview(suspects: readonly string[]): PartitionPreview {
-  const disabledCount = Math.max(1, Math.floor(suspects.length / 2));
-  const boundary = Math.max(0, suspects.length - disabledCount);
-  return { enabled: suspects.slice(0, boundary), disabled: suspects.slice(boundary) };
-}
-
 export interface TrialSummaryRow {
   round: number;
   enabledNames: string[];
@@ -222,13 +205,11 @@ export function describeTrialHistory(view: SessionView): TrialSummaryRow[] {
     .filter((trial) => trial.round > 0)
     .map((trial) => ({
       round: trial.round,
-      enabledNames: trial.enabledIds.map((id) => findCandidate(view.candidateOrder, id)?.name ?? id),
-      disabledNames: trial.disabledIds.map((id) => findCandidate(view.candidateOrder, id)?.name ?? id),
+      enabledNames: trial.enabledIds.map((id) => candidateNameOf(view.candidateOrder, id)),
+      disabledNames: trial.disabledIds.map((id) => candidateNameOf(view.candidateOrder, id)),
       verdictLabel: trial.verdict === null ? 'Awaiting your verdict' : VERDICT_LABELS[trial.verdict],
     }));
 }
-
-export type InconclusiveReason = 'final-confirmation-persists' | 'verdict-contradiction';
 
 const INCONCLUSIVE_TEXT: Record<InconclusiveReason, string> = {
   'final-confirmation-persists':
@@ -249,7 +230,7 @@ export function describeInconclusiveReason(reason: InconclusiveReason): string {
 }
 
 export function ambiguityNames(view: SessionView): string[] {
-  return view.ambiguityIds.map((id) => findCandidate(view.candidateOrder, id)?.name ?? id);
+  return view.ambiguityIds.map((id) => candidateNameOf(view.candidateOrder, id));
 }
 
 export function resolveScreen({
@@ -410,7 +391,7 @@ export function describeStartupDifference(reconciliation: StartupReconciliation)
 export function summarizeRestore(outcome: RestoreOutcome, candidates: CandidateExtension[]): RestoreSummary {
   const failures = outcome.errors.map((error) => ({
     id: error.extensionId,
-    name: candidates.find((candidate) => candidate.id === error.extensionId)?.name ?? error.extensionId,
+    name: candidateNameOf(candidates, error.extensionId),
     code: error.code,
     message: error.message,
     guidance: describeRecovery(error.code),
@@ -470,7 +451,7 @@ export interface RestoreStatus {
  * leftover lists instead of from the status.
  */
 export function describeRestoreStatus(restore: SessionRestore | null, candidates: CandidateExtension[]): RestoreStatus {
-  const nameOf = (id: string) => candidates.find((candidate) => candidate.id === id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(candidates, id);
   const manual = restore?.manualIds ?? [];
   const errors = restore?.errors ?? [];
 
@@ -522,6 +503,10 @@ export function describeProgress(view: SessionView): string {
   const progress = view.progress;
   if (progress === null) return `${plural(view.suspects.length, 'suspect')} remain`;
   return `Trial ${progress.trialNumber} of ~${progress.estimatedTrials} · ${plural(progress.suspectCount, 'suspect')}`;
+}
+
+export function candidateNameOf(candidates: CandidateExtension[], extensionId: string): string {
+  return candidates.find((candidate) => candidate.id === extensionId)?.name ?? extensionId;
 }
 
 export function findCandidate(candidates: CandidateExtension[], extensionId: string | null): CandidateExtension | null {
@@ -578,8 +563,7 @@ export function formatTrialProgress(progress: ManualProgress): string {
 }
 
 export function manualInstruction(batch: ManualBatch, candidates: CandidateExtension[]): string {
-  const names = (ids: string[]) =>
-    ids.map((id) => candidates.find((candidate) => candidate.id === id)?.name ?? id).join(', ');
+  const names = (ids: string[]) => ids.map((id) => candidateNameOf(candidates, id)).join(', ');
   const parts: string[] = [];
   if (batch.disableIds.length > 0) parts.push(`turn off ${names(batch.disableIds)}`);
   if (batch.enableIds.length > 0) parts.push(`turn on ${names(batch.enableIds)}`);
@@ -594,7 +578,7 @@ export function manualChecklistLines(
   batch: ManualBatch,
   candidates: CandidateExtension[],
 ): { id: string; name: string; target: 'On' | 'Off' }[] {
-  const nameOf = (id: string) => candidates.find((candidate) => candidate.id === id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(candidates, id);
   return [
     ...batch.disableIds.map((id) => ({ id, name: nameOf(id), target: 'Off' as const })),
     ...batch.enableIds.map((id) => ({ id, name: nameOf(id), target: 'On' as const })),
@@ -626,7 +610,7 @@ export function assistedRestoreSummary(
   const ids = [...new Set([...restoredIds, ...manualIds])];
   const rows = ids.map((id) => ({
     id,
-    name: candidates.find((candidate) => candidate.id === id)?.name ?? id,
+    name: candidateNameOf(candidates, id),
     done: restoredIds.includes(id),
   }));
   return {
@@ -687,7 +671,7 @@ function stateLabel(enabled: boolean | undefined): 'On' | 'Off' | null {
  * with `expected === null` is a candidate the pause has no recorded state for.
  */
 export function summarizeDriftView(drift: DriftReport, candidates: CandidateExtension[]): DriftSummary {
-  const nameOf = (id: string) => candidates.find((candidate) => candidate.id === id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(candidates, id);
   const idsByCategory: Record<DriftCategory, string[]> = {
     pending: drift.pendingManualToggles,
     unexpected: drift.unexpectedToggles,
@@ -771,7 +755,7 @@ export function toggleFailureRows(pause: SessionPause | null, candidates: Candid
   if (pause === null) return [];
   return pause.errors.map((error) => ({
     id: error.extensionId,
-    name: candidates.find((candidate) => candidate.id === error.extensionId)?.name ?? error.extensionId,
+    name: candidateNameOf(candidates, error.extensionId),
     code: error.code,
     message: error.message,
     guidance: describeRecovery(error.code),
@@ -831,17 +815,6 @@ export function isSnapshotPause(view: SessionView): boolean {
   if (view.status !== 'paused') return false;
   const changes = view.pause?.changes ?? [];
   return changes.some((change) => change.kind !== 'installed');
-}
-
-/**
- * True when the browser reported a change that is only a warning. An install never pauses,
- * so it is derived from the view's `changes` rather than from a pause: the pause field is
- * empty in exactly that case, and the warning is the only thing the panel has to show.
- */
-export function isSnapshotWarningOnly(view: SessionView): boolean {
-  const changes = view.changes;
-  if (changes.length === 0) return false;
-  return changes.every((change) => change.kind === 'installed');
 }
 
 /**

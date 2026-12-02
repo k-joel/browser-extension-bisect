@@ -64,6 +64,19 @@ export function watchBisectConfig(listener: (config: BisectConfig) => void): () 
   return bisectConfigItem.watch((value) => listener(normalizeBisectConfig(value)));
 }
 
+/**
+ * The test tab is a config field, so binding it belongs here rather than in the session
+ * orchestration module: the session reads the binding to reload a tab, but only the
+ * config layer writes it.
+ */
+export function bindTestTab(tabId: number, url: string | null): Promise<BisectConfig> {
+  return updateBisectConfig({ testTab: { tabId, url } });
+}
+
+export async function readBoundTestTab(): Promise<TestTabBinding | null> {
+  return (await readBisectConfig()).testTab;
+}
+
 export async function deleteLegacyStorageKeys(): Promise<void> {
   await storage.removeItems([...LEGACY_STORAGE_KEYS]);
 }

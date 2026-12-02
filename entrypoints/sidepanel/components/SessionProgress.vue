@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { SessionView } from '@/utils/bisect/domain';
-import { describeProgress, describeSessionStatus, findCandidate } from '../presentation';
+import { candidateNameOf, describeProgress, describeSessionStatus } from '../presentation';
 
 const props = defineProps<{ session: SessionView }>();
 
 const trial = computed(() => props.session.currentTrial);
 
 function namesOf(ids: readonly string[]): string {
-  return ids.map((id) => findCandidate(props.session.candidateOrder, id)?.name ?? id).join(', ');
+  return ids.map((id) => candidateNameOf(props.session.candidateOrder, id)).join(', ');
 }
 
 const enabledLabel = computed(() => namesOf(trial.value?.enabledIds ?? []));
@@ -30,7 +30,7 @@ const progressLabel = computed(() => describeProgress(props.session));
     </dl>
 
     <p class="note" data-testid="progress-note">
-      The half-split trial loop continues in ISS-004. Restore is available at any time.
+      This screen appears while a batch is being applied. Restore is available at any time.
     </p>
   </section>
 </template>

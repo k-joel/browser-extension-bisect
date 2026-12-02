@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createChromePort } from '@/utils/bisect/chrome-port';
+import { bindTestTab } from '@/utils/bisect/config';
 import type { ManagementPort } from '@/utils/bisect/domain';
 import { readBisectLog } from '@/utils/bisect/events';
 import {
   applyTrial,
-  bindTestTab,
   getSession,
   reloadTestTab,
   resetSession,
@@ -375,16 +375,14 @@ describe('test tab bindings', () => {
   });
 
   it('binds a nullable url and persists it in the config', async () => {
-    const harness = createHarness([ALPHA]);
-
-    const config = await bindTestTab(harness.dependencies, { tabId: 21, url: null });
+    const config = await bindTestTab(21, null);
 
     expect(config.testTab).toEqual({ tabId: 21, url: null });
   });
 
   it('reloads the bound tab through the injected surface', async () => {
     const harness = createHarness([ALPHA]);
-    await bindTestTab(harness.dependencies, { tabId: 22, url: null });
+    await bindTestTab(22, null);
 
     const result = await reloadTestTab(harness.dependencies);
 
@@ -403,7 +401,7 @@ describe('test tab bindings', () => {
         waitForComplete: async () => true,
       },
     };
-    await bindTestTab(failing, { tabId: 99, url: null });
+    await bindTestTab(99, null);
 
     const result = await reloadTestTab(failing);
 

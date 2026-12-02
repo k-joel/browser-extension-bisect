@@ -4,13 +4,19 @@ export type BaselineMode = 'auto' | 'manual' | 'external';
 
 export type SideSurface = 'side-panel' | 'sidebar';
 
+/**
+ * The extension kinds the add-on models. `unknown` carries a browser value that is not in
+ * this list, so an installed type the add-on has never seen is reported as itself rather
+ * than silently coerced into one of the kinds it reasons about.
+ */
 export type ExtensionKind =
   | 'extension'
   | 'theme'
   | 'hosted_app'
   | 'packaged_app'
   | 'legacy_packaged_app'
-  | 'login_screen_extension';
+  | 'login_screen_extension'
+  | 'unknown';
 
 export interface IconMetadata {
   url: string;

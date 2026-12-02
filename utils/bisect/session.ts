@@ -1,7 +1,7 @@
-import { readBisectConfig, updateBisectConfig } from './config';
+import { describeError } from '../errors';
+import { readBoundTestTab } from './config';
 import type {
   BaselineMode,
-  BisectConfig,
   BisectEvent,
   BisectEventPayloads,
   BisectEventType,
@@ -21,7 +21,6 @@ import type {
   TestTabBinding,
   TestTabOutcome,
   ToggleError,
-  ToggleResult,
   Verdict,
 } from './domain';
 import { type AnsweredTrial, buildTargetState, partitionSuspects, undoEligibilityOf } from './engine';
@@ -30,6 +29,7 @@ import { isManualBatch, mapToggleError, rollbackTarget } from './management-port
 import { writeManualState } from './manual-state';
 import { describeSnapshotChanges, pausingChanges, snapshotChanges } from './snapshot';
 import { readStartupSignal, signalMatches } from './startup';
+import { createDebouncedSubscription } from './watch';
 
 export const TEST_TAB_SETTLE_TIMEOUT_MS = 15_000;
 
@@ -95,6 +95,12 @@ function resolveDependencies(dependencies: SessionDependencies): ResolvedDepende
   };
 }
 
+/**
+ * The single place a `BisectEvent` is constructed. The generic ties `payload` to `type` at
+ * every call site, so a mismatched pair is a compile error there; only this object literal
+ * needs an assertion, because TypeScript cannot correlate a generic `Type` across the
+ * distributive union that `BisectEvent` is.
+ */
 function makeEvent<Type extends BisectEventType>(
   type: Type,
   at: number,
@@ -109,13 +115,13 @@ async function requireLog(): Promise<BisectLog> {
   return log;
 }
 
-async function appendAndPersist(
+async function appendAndPersist<Type extends BisectEventType>(
   log: BisectLog,
-  type: BisectEventType,
+  type: Type,
   at: number,
-  payload: BisectEventPayloads[BisectEventType],
+  payload: BisectEventPayloads[Type],
 ): Promise<BisectLog> {
-  const next = appendEvent(log, makeEvent(type, at, payload as never));
+  const next = appendEvent(log, makeEvent(type, at, payload));
   await writeBisectLog(next);
   return next;
 }
@@ -163,11 +169,9 @@ function answeredTrialOf(view: SessionView): AnsweredTrial | null {
  * The target state the next trial must apply, derived from the suspect pool the
  * reducer already narrowed to. Cleared candidates stay enabled.
  */
-export function nextTrialTarget(view: SessionView): TargetState {
+function nextTrialTarget(view: SessionView): TargetState {
   return buildTargetState(partitionSuspects(view.suspects), view.cleared);
 }
-
-export { partitionSuspects };
 
 /**
  * The assisted adapter's `ManualBatch` is only the residual diff against the current
@@ -181,41 +185,74 @@ function targetBatchOf(target: TargetState): ManualBatch {
 }
 
 /**
- * A failed toggle aborts the trial. The log keeps the honest `trial-applied` with its
+ * A failed toggle aborts the batch: the log keeps the honest `trial-applied` with its
  * errors (the append-only record of what the browser refused), then the ids this batch
  * did move are put back and the abort is recorded as a `session-paused` that carries
  * the rollback. Nothing is retried silently, so the panel can report the failing id and
  * the recovery its code asks for instead of pretending the batch happened.
  *
- * The commands that re-apply an existing target disagree about the success event they
- * leave behind, so only the abort is shared here; each caller records its own success.
- * A rollback is scoped to what this apply actually moved, because re-applying the whole
- * previous target would retry the toggle that just failed.
+ * The assisted adapter cannot apply anything, so a `ManualBatch` is recorded as the
+ * trial's own target and the session parks on the checklist.
+ *
+ * Applying and recording are two steps because the commands order them differently:
+ * a command that already recorded why it re-applied (`verdict-undone`, `trial-retried`,
+ * `session-resumed`) appends that event first, while `resumeSession` and `re-sync`
+ * put the state back before they close the pause. Only the outcome matrix is shared.
  */
-type ApplyOutcome = { kind: 'manual' | 'applied' | 'aborted'; log: BisectLog };
+type ApplyResult =
+  | { kind: 'manual' }
+  | { kind: 'applied' }
+  | { kind: 'failed'; errors: ToggleError[]; applied: string[] };
 
-async function applyWithAbort(
+async function applyTargetState(dependencies: ResolvedDependencies, target: TargetState): Promise<ApplyResult> {
+  const result = await dependencies.port.applyTargetState(target);
+  if (isManualBatch(result)) return { kind: 'manual' };
+  if (result.ok) return { kind: 'applied' };
+  return { kind: 'failed', errors: result.errors, applied: result.applied };
+}
+
+interface RecordOptions {
+  target: TargetState;
+  round: number;
+  recordSuccess: boolean;
+  reload: boolean;
+}
+
+async function recordApplyOutcome(
   dependencies: ResolvedDependencies,
   log: BisectLog,
-  target: TargetState,
-  round: number,
-): Promise<ApplyOutcome> {
-  const result = await dependencies.port.applyTargetState(target);
-  if (isManualBatch(result)) return { kind: 'manual', log };
-  if (result.ok) return { kind: 'applied', log };
+  result: ApplyResult,
+  { target, round, recordSuccess, reload }: RecordOptions,
+): Promise<BisectLog> {
+  if (result.kind === 'manual') {
+    return appendAndPersist(log, 'trial-applied', dependencies.now(), {
+      round,
+      errors: [],
+      manual: true,
+      manualBatch: targetBatchOf(target),
+    });
+  }
 
-  const recorded = await appendAndPersist(log, 'trial-applied', dependencies.now(), {
-    round,
-    errors: result.errors,
-  });
-  return { kind: 'aborted', log: await rollbackAndPause(dependencies, recorded, target, result) };
+  if (result.kind === 'failed') {
+    const recorded = await appendAndPersist(log, 'trial-applied', dependencies.now(), {
+      round,
+      errors: result.errors,
+    });
+    return rollbackAndPause(dependencies, recorded, target, result);
+  }
+
+  const applied = recordSuccess
+    ? await appendAndPersist(log, 'trial-applied', dependencies.now(), { round, errors: [] })
+    : log;
+  if (!reload) return applied;
+  return reloadAfterApply(dependencies, applied, viewOf(applied));
 }
 
 async function rollbackAndPause(
   dependencies: ResolvedDependencies,
   log: BisectLog,
   target: TargetState,
-  result: ToggleResult,
+  result: { errors: ToggleError[]; applied: string[] },
 ): Promise<BisectLog> {
   const rollback = await dependencies.port.applyTargetState(rollbackTarget(target, result.applied));
   const restoredIds = isManualBatch(rollback) ? [] : rollback.applied;
@@ -238,13 +275,12 @@ async function applyAndRecord(
     enabledIds: target.enabled,
     disabledIds: target.disabled,
   });
-  const outcome = await applyWithAbort(dependencies, started, target, round);
-  if (outcome.kind === 'aborted') return outcome.log;
-
-  return appendAndPersist(outcome.log, 'trial-applied', dependencies.now(), {
+  const result = await applyTargetState(dependencies, target);
+  return recordApplyOutcome(dependencies, started, result, {
+    target,
     round,
-    errors: [],
-    ...(outcome.kind === 'manual' ? { manual: true, manualBatch: targetBatchOf(target) } : {}),
+    recordSuccess: true,
+    reload: false,
   });
 }
 
@@ -254,26 +290,6 @@ async function applyAndRecord(
  */
 function isParked(view: SessionView): boolean {
   return view.status === 'awaiting-manual-toggle' || view.status === 'paused';
-}
-
-/**
- * The assisted rail re-records the batch so its checklist comes back. On the automated
- * rail nothing extra is written: the batch is already in the browser, the caller's own
- * event is the whole record, and an abort has already written its `trial-applied`.
- */
-async function recordManualBatch(
-  dependencies: ResolvedDependencies,
-  outcome: ApplyOutcome,
-  round: number,
-  target: TargetState,
-): Promise<BisectLog> {
-  if (outcome.kind !== 'manual') return outcome.log;
-  return appendAndPersist(outcome.log, 'trial-applied', dependencies.now(), {
-    round,
-    errors: [],
-    manual: true,
-    manualBatch: targetBatchOf(target),
-  });
 }
 
 async function reloadAndSettle(
@@ -625,10 +641,8 @@ export function createManualStateWatcher({
   onDrift,
 }: ManualStateWatcherOptions): () => void {
   const resolved = resolveDependencies(dependencies);
-  let timer: ReturnType<typeof setTimeout> | null = null;
 
   const reverify = async (): Promise<void> => {
-    timer = null;
     try {
       const log = await requireLog();
       const view = viewOf(log);
@@ -641,20 +655,14 @@ export function createManualStateWatcher({
     }
   };
 
-  const schedule = (): void => {
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => void reverify(), debounceMs);
-  };
-
-  const unsubscribe = resolved.port.watchEvents((event) => {
-    if (event.type === 'enabled' || event.type === 'disabled') schedule();
+  return createDebouncedSubscription({
+    subscribe: (schedule) =>
+      resolved.port.watchEvents((event) => {
+        if (event.type === 'enabled' || event.type === 'disabled') schedule();
+      }),
+    debounceMs,
+    onDue: () => void reverify(),
   });
-
-  return () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-    unsubscribe();
-  };
 }
 
 /**
@@ -771,6 +779,11 @@ function nextRoundFor(view: SessionView): number {
   return rounds.length === 0 ? 1 : Math.max(...rounds) + 1;
 }
 
+/** The round the next trial will record, shared with the panel so it cannot drift. */
+export function nextRoundOf(view: SessionView): number {
+  return nextRoundFor(view);
+}
+
 export function applyTrial(rawDependencies: SessionDependencies): Promise<SessionView> {
   const dependencies = resolveDependencies(rawDependencies);
   return serialize(async () => {
@@ -802,28 +815,16 @@ export function resyncSession(rawDependencies: SessionDependencies): Promise<Ses
     }
     if (trial === null) throw new SessionError('No trial is open to re-sync');
 
-    const result = await dependencies.port.applyTargetState(trial.targetState);
     const resumed = await appendAndPersist(log, 'session-resumed', dependencies.now(), { reason: 're-synced' });
-    if (isManualBatch(result)) {
-      return viewOf(
-        await appendAndPersist(resumed, 'trial-applied', dependencies.now(), {
-          round: trial.round,
-          errors: [],
-          manual: true,
-          manualBatch: targetBatchOf(trial.targetState),
-        }),
-      );
-    }
-    if (!result.ok) {
-      const aborted = await appendAndPersist(resumed, 'trial-applied', dependencies.now(), {
+    const result = await applyTargetState(dependencies, trial.targetState);
+    return viewOf(
+      await recordApplyOutcome(dependencies, resumed, result, {
+        target: trial.targetState,
         round: trial.round,
-        errors: result.errors,
-      });
-      return viewOf(await rollbackAndPause(dependencies, aborted, trial.targetState, result));
-    }
-
-    const next = viewOf(resumed);
-    return viewOf(await reloadAfterApply(dependencies, resumed, next));
+        recordSuccess: false,
+        reload: true,
+      }),
+    );
   });
 }
 
@@ -851,27 +852,15 @@ export function undoLastVerdict(rawDependencies: SessionDependencies): Promise<S
     }
 
     const undone = await appendAndPersist(log, 'verdict-undone', dependencies.now(), { round: trial.round });
-    const result = await dependencies.port.applyTargetState(trial.targetState);
-    if (isManualBatch(result)) {
-      return viewOf(
-        await appendAndPersist(undone, 'trial-applied', dependencies.now(), {
-          round: trial.round,
-          errors: [],
-          manual: true,
-          manualBatch: targetBatchOf(trial.targetState),
-        }),
-      );
-    }
-    if (!result.ok) {
-      const aborted = await appendAndPersist(undone, 'trial-applied', dependencies.now(), {
+    const result = await applyTargetState(dependencies, trial.targetState);
+    return viewOf(
+      await recordApplyOutcome(dependencies, undone, result, {
+        target: trial.targetState,
         round: trial.round,
-        errors: result.errors,
-      });
-      return viewOf(await rollbackAndPause(dependencies, aborted, trial.targetState, result));
-    }
-
-    const next = viewOf(undone);
-    return viewOf(await reloadAfterApply(dependencies, undone, next));
+        recordSuccess: false,
+        reload: true,
+      }),
+    );
   });
 }
 
@@ -898,24 +887,15 @@ export function retryTrial(
       round: trial.round,
       ...(payload.reason === undefined ? {} : { reason: payload.reason }),
     });
-    const result = await dependencies.port.applyTargetState(trial.targetState);
-    const reapplied = isManualBatch(result)
-      ? await appendAndPersist(retried, 'trial-applied', dependencies.now(), {
-          round: trial.round,
-          errors: [],
-          manual: true,
-          manualBatch: targetBatchOf(trial.targetState),
-        })
-      : await appendAndPersist(retried, 'trial-applied', dependencies.now(), {
-          round: trial.round,
-          errors: result.errors,
-        });
-    if (!isManualBatch(result) && !result.ok) {
-      return viewOf(await rollbackAndPause(dependencies, reapplied, trial.targetState, result));
-    }
-    if (isManualBatch(result)) return viewOf(reapplied);
-
-    return viewOf(await reloadAfterApply(dependencies, reapplied, viewOf(reapplied)));
+    const result = await applyTargetState(dependencies, trial.targetState);
+    return viewOf(
+      await recordApplyOutcome(dependencies, retried, result, {
+        target: trial.targetState,
+        round: trial.round,
+        recordSuccess: true,
+        reload: true,
+      }),
+    );
   });
 }
 
@@ -963,12 +943,15 @@ export function recordEscalationResult(
     const resumed = await appendAndPersist(log, 'session-resumed', dependencies.now(), { reason: 'escalated' });
     if (trial === null) return viewOf(resumed);
 
-    const outcome = await applyWithAbort(dependencies, resumed, trial.targetState, trial.round);
-    const recorded = await recordManualBatch(dependencies, outcome, trial.round, trial.targetState);
-    const next = viewOf(recorded);
-    if (isParked(next)) return next;
-
-    return viewOf(await reloadAfterApply(dependencies, recorded, next));
+    const result = await applyTargetState(dependencies, trial.targetState);
+    return viewOf(
+      await recordApplyOutcome(dependencies, resumed, result, {
+        target: trial.targetState,
+        round: trial.round,
+        recordSuccess: false,
+        reload: true,
+      }),
+    );
   });
 }
 
@@ -1162,10 +1145,6 @@ export function abortSession(
   });
 }
 
-export function bindTestTab(_dependencies: SessionDependencies, payload: TestTabBinding): Promise<BisectConfig> {
-  return serialize(async () => updateBisectConfig({ testTab: { tabId: payload.tabId, url: payload.url } }));
-}
-
 /**
  * The way out of a finished session. SPEC §Session lifecycle allows
  * `completed|inconclusive|aborted → restored, new session` and `restored → preparing`,
@@ -1212,16 +1191,16 @@ export function startNewSession(rawDependencies: SessionDependencies): Promise<S
 export function reloadTestTab(rawDependencies: SessionDependencies): Promise<ReloadTestTabResult> {
   const dependencies = resolveDependencies(rawDependencies);
   return serialize(async () => {
-    const config = await readBisectConfig();
-    if (config.testTab === null) {
+    const testTab = await readBoundTestTab();
+    if (testTab === null) {
       return { ok: false, error: 'No test tab is bound; bind one before reloading.' };
     }
     try {
-      await dependencies.tabs.reload(config.testTab.tabId);
+      await dependencies.tabs.reload(testTab.tabId);
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: describeError(error) };
     }
-    await dependencies.tabs.waitForComplete(config.testTab.tabId);
+    await dependencies.tabs.waitForComplete(testTab.tabId);
     return { ok: true };
   });
 }
@@ -1303,27 +1282,16 @@ export function resumeSession(rawDependencies: SessionDependencies): Promise<Ses
 
     const target = expectedTargetOf(view);
     const round = view.currentTrial?.round ?? 0;
-    const result = await dependencies.port.applyTargetState(target);
+    const result = await applyTargetState(dependencies, target);
     const resumed = await appendAndPersist(log, 'session-resumed', dependencies.now(), { reason: 'restarted' });
-
-    if (isManualBatch(result)) {
-      return viewOf(
-        await appendAndPersist(resumed, 'trial-applied', dependencies.now(), {
-          round,
-          errors: [],
-          manual: true,
-          manualBatch: targetBatchOf(target),
-        }),
-      );
-    }
-    if (!result.ok) {
-      const aborted = await appendAndPersist(resumed, 'trial-applied', dependencies.now(), {
+    return viewOf(
+      await recordApplyOutcome(dependencies, resumed, result, {
+        target,
         round,
-        errors: result.errors,
-      });
-      return viewOf(await rollbackAndPause(dependencies, aborted, target, result));
-    }
-    return viewOf(resumed);
+        recordSuccess: false,
+        reload: false,
+      }),
+    );
   });
 }
 

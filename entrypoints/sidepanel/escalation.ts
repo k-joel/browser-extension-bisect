@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { describeError } from '@/utils/errors';
 
 export interface EscalationOutcome {
   extensionId: string;
@@ -24,7 +25,7 @@ export async function enableExtensionWithClick(extensionId: string): Promise<Esc
     return {
       extensionId,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
     };
   }
 }

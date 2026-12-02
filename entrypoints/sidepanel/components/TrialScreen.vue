@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { SessionView, Verdict } from '@/utils/bisect/domain';
+import { partitionSuspects, type TrialPartition } from '@/utils/bisect/engine';
+import { nextRoundOf } from '@/utils/bisect/session';
 import {
   ambiguityNames,
+  candidateNameOf,
   describeProgress,
   describeTrialHistory,
-  findCandidate,
   isTrialQuestion,
   needsNextTrial,
-  partitionPreview,
   testTabPromptOf,
   VERDICT_LABELS,
 } from '../presentation';
@@ -38,18 +39,15 @@ const awaitingApply = computed(() => needsNextTrial(props.session));
 const trial = computed(() => props.session.currentTrial);
 const testTabPrompt = computed(() => testTabPromptOf(props.session));
 
-const preview = computed(() => partitionPreview(props.session.suspects));
+const preview = computed<TrialPartition>(() => partitionSuspects(props.session.suspects));
 
-const nextRound = computed(() => {
-  const rounds = props.session.trials.map((entry) => entry.round);
-  return rounds.length === 0 ? 1 : Math.max(...rounds) + 1;
-});
+const nextRound = computed(() => nextRoundOf(props.session));
 
 const enabledPreviewNames = computed(() => preview.value.enabled.map(nameOf));
 const disabledPreviewNames = computed(() => preview.value.disabled.map(nameOf));
 
 function nameOf(id: string): string {
-  return findCandidate(props.session.candidateOrder, id)?.name ?? id;
+  return candidateNameOf(props.session.candidateOrder, id);
 }
 
 const appliedEnabledNames = computed(() => (trial.value?.enabledIds ?? []).map(nameOf));

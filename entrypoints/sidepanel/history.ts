@@ -1,5 +1,5 @@
 import type { BaselineMode, BisectEventPayloads, BisectLog, SessionView, Trial, Verdict } from '@/utils/bisect/domain';
-import { describeSessionStatus, findCandidate, formatTestTab, plural, VERDICT_LABELS } from './presentation';
+import { candidateNameOf, describeSessionStatus, formatTestTab, plural, VERDICT_LABELS } from './presentation';
 
 export type HistoryEntryKind = 'baseline' | 'trial';
 
@@ -204,7 +204,7 @@ function outcomeOf(
 }
 
 export function buildHistory(view: SessionView, log: BisectLog | null): HistoryModel {
-  const nameOf = (id: string) => findCandidate(view.candidateOrder, id)?.name ?? id;
+  const nameOf = (id: string) => candidateNameOf(view.candidateOrder, id);
   const retries = retryCountsByRound(log);
   const recorded = recordedBaseline(log);
 

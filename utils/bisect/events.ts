@@ -1,4 +1,5 @@
 import { storage } from 'wxt/utils/storage';
+import { describeError } from '../errors';
 import type {
   BisectEvent,
   BisectLog,
@@ -18,7 +19,12 @@ export const BISECT_LOG_KEY = 'local:bisectLog' as const;
 
 export const LOG_EVENT_CAP = 500;
 
-const BASELINE_MODE_CAPABILITY: CapabilityReport = {
+/**
+ * The capability the add-on assumes before the browser has answered. The reducer seeds a
+ * session view with it and the panel falls back to it while loading, so both read the same
+ * value instead of each declaring its own copy.
+ */
+export const UNKNOWN_CAPABILITY: CapabilityReport = {
   browserName: 'unknown',
   canAutoToggle: false,
   selfInstallType: 'unknown',
@@ -72,7 +78,7 @@ export async function writeBisectLog(log: BisectLog): Promise<void> {
   try {
     await bisectLogItem.setValue(log);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = describeError(error);
     throw new BisectLogWriteError(`The bisect log could not be saved (${reason}). The previous log is unchanged.`);
   }
 }
@@ -346,7 +352,7 @@ export function reduceLog(log: BisectLog | null): SessionView | null {
 
   const acc: SessionAccumulator = {
     status: 'preparing',
-    capability: BASELINE_MODE_CAPABILITY,
+    capability: UNKNOWN_CAPABILITY,
     baselineMode: 'auto',
     candidateOrder: [],
     originalEnabledIds: [],
